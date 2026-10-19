@@ -26,6 +26,8 @@ from qgis.core import (
     QgsVectorLayer,
 )
 
+from .ancestor_field import ensure_field as _ensure_ancestor_field, set_ancestor as _set_ancestor
+
 # Clé primaire auto-assignée par SpatiaLite — ne doit jamais être copiée
 _SQLITE_PK_RE = re.compile(r'^id_sqlite_', re.IGNORECASE)
 
@@ -133,10 +135,18 @@ def decouper_polygone(
     features_new: list[QgsFeature] = []
     areas_new: list[float] = []
 
+    # Champ caché ancestor garanti présent AVANT construction des feat_new, afin que chaque
+    # feature porte directement le cleabs de l'objet d'origine (voir ancestor_field).
+    _ensure_ancestor_field(layer)
+    ancestor_idx = layer.fields().indexOf(unique_id_fields[0]) if unique_id_fields else -1
+    ancestor_value = feature.attribute(ancestor_idx) if ancestor_idx >= 0 else None
+    if ancestor_value in (None, "") or str(ancestor_value) == "NULL":
+        ancestor_value = None
+
     for i, (g, a) in enumerate(zip(all_parts, areas)):
         if i == largest_idx:
             continue
-        feat_new = QgsFeature(feature.fields())
+        feat_new = QgsFeature(layer.fields())
         feat_new.setGeometry(g)
         _copy_attributes_sanitized(feat_new, feature)
 
@@ -147,6 +157,11 @@ def decouper_polygone(
                 continue
             not_null = _field_is_not_null(layer, field_name, uf_idx)
             feat_new.setAttribute(uf_idx, "" if not_null else None)
+
+        # Ancestor : chaque nouveau polygone porte le cleabs de l'objet d'origine dans le
+        # champ caché local, transmis tel quel par le plugin Espace Co.
+        if ancestor_value is not None:
+            _set_ancestor(feat_new, layer, ancestor_value)
 
         features_new.append(feat_new)
         areas_new.append(a)
@@ -203,6 +218,11 @@ def _copy_attributes_sanitized(dest: QgsFeature, src: QgsFeature) -> None:
                 QTime(t.hour(), t.minute(), t.second()),
                 val.timeSpec(),
             )
+
+    # dest peut porter des champs supplémentaires absents de src (ex. champ caché ancestor)
+    extra = dest.fields().count() - len(values)
+    if extra > 0:
+        values += [None] * extra
 
     dest.setAttributes(values)
 

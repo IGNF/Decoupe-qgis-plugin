@@ -19,6 +19,7 @@ from qgis.core import (
     QgsVectorLayer,
 )
 
+from .ancestor_field import ensure_field as _ensure_ancestor_field, set_ancestor as _set_ancestor
 from .geometrie import couper_ligne_au_point
 
 # Couche BDUni troncon_de_route — identifiée par son nom (sans casse)
@@ -151,7 +152,10 @@ def decouper_troncon(
     feat1.setGeometry(geom1)
 
     # --- Objet 2 : nouvel objet, attributs assainis, géométrie = partie 2 ---
-    feat2 = QgsFeature(feature.fields())  # sans FID — sera attribué par le fournisseur à l'insertion
+    # Champ caché ancestor garanti présent AVANT construction de feat2, afin que la
+    # feature porte directement le cleabs de l'objet d'origine (voir ancestor_field).
+    _ensure_ancestor_field(layer)
+    feat2 = QgsFeature(layer.fields())    # sans FID — sera attribué par le fournisseur à l'insertion
     feat2.setGeometry(geom2)
     _copy_attributes_sanitized(feat2, feature)
 
@@ -184,6 +188,14 @@ def decouper_troncon(
         not_null = _field_is_not_null(layer, field_name, uf_idx)
         feat2.setAttribute(uf_idx, "" if not_null else None)
 
+    # Ancestor : feat2 porte directement le cleabs de l'objet d'origine (lu sur *feature*,
+    # non encore vidé) dans le champ caché local, transmis tel quel par le plugin Espace Co.
+    if unique_id_fields:
+        ancestor_idx = layer.fields().indexOf(unique_id_fields[0])
+        if ancestor_idx >= 0:
+            ancestor_value = feature.attribute(ancestor_idx)
+            if ancestor_value not in (None, "") and str(ancestor_value) != "NULL":
+                _set_ancestor(feat2, layer, ancestor_value)
 
     if not layer.changeGeometry(feature.id(), geom1):
         raise ErreurDecoupe(
@@ -248,6 +260,11 @@ def _copy_attributes_sanitized(dest: QgsFeature, src: QgsFeature) -> None:
                 QTime(t.hour(), t.minute(), t.second()),
                 val.timeSpec(),
             )
+
+    # dest peut porter des champs supplémentaires absents de src (ex. champ caché ancestor)
+    extra = dest.fields().count() - len(values)
+    if extra > 0:
+        values += [None] * extra
 
     dest.setAttributes(values)
 
